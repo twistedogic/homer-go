@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ============================================
+  # Job 1: Test - Run unit tests
+  # ============================================
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: true
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Run tests
+        run: go test -v -race -coverprofile=coverage.out ./...
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.out
+          retention-days: 7
+
+  # ============================================
+  # Job 2: Build - Compile for multiple platforms
+  # ============================================
+  build:
+    name: Build
+    needs: test  # Ensure tests pass before building
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        goos: [linux, darwin, windows]
+        goarch: [amd64, arm64]
+        exclude:
+          # No Windows ARM support needed for now
+          - goos: windows
+            goarch: arm64
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: true
+
+      - name: Build binary
+        run: |
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/hk-screener ./cmd/screener/
+
+      - name: Determine output filename
+        id: filename
+        run: |
+          EXT=""
+          if [ "${{ matrix.goos }}" = "windows" ]; then
+            EXT=".exe"
+          fi
+          echo "filename=hk-screener-${{ matrix.goos }}-${{ matrix.goarch }}${EXT}" >> $GITHUB_OUTPUT
+
+      - name: Rename binary
+        run: mv bin/hk-screener bin/${{ steps.filename.outputs.filename }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hk-screener-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: bin/${{ steps.filename.outputs.filename }}
+          retention-days: 7
+
+  # ============================================
+  # Job 3: Verify - Confirm all builds succeeded
+  # ============================================
+  verify:
+    name: Verify
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: All builds passed
+        run: |
+          echo "✅ All builds completed successfully"
+          echo ""
+          echo "Built artifacts:"
+          echo "  - linux/amd64"
+          echo "  - linux/arm64"
+          echo "  - darwin/amd64"
+          echo "  - darwin/arm64"
+          echo "  - windows/amd64"
